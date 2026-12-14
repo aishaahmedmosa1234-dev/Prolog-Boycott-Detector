@@ -1,0 +1,7 @@
+# Olive green + beige theme (light mode, dark text so it is easy to read)
+[theme]
+base = "light"
+primaryColor = "#556B2F"
+backgroundColor = "#F5F0E1"
+secondaryBackgroundColor = "#E8DFC8"
+textColor = "#2E2A1F"

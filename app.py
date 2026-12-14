@@ -1,243 +1,332 @@
 import os
-import shutil
+import re
 from concurrent.futures import ThreadPoolExecutor
-
+ 
 import streamlit as st
 from pyswip import Prolog
-
+ 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IMAGES_DIR = os.path.join(BASE_DIR, "images")
 PL_FILE = os.path.join(BASE_DIR, "boycott.pl").replace("\\", "/")
-PRODUCTS_PL_FILE = os.path.join(BASE_DIR, "products.pl")
+ 
 
-
-# ------------------------------------------------------------
-#  Prolog bridge
-# ------------------------------------------------------------
 class PrologBridge:
     def __init__(self, path):
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._prolog = self._pool.submit(self._init, path).result()
-
+ 
     @staticmethod
     def _init(path):
         prolog = Prolog()
         prolog.consult(path)
         return prolog
-
-    def query(self, q):
-        return self._pool.submit(lambda: list(self._prolog.query(q))).result()
-
-
+ 
+    def query(self, text):
+        return self._pool.submit(lambda: list(self._prolog.query(text))).result()
+ 
+ 
 @st.cache_resource
 def get_bridge():
     return PrologBridge(PL_FILE)
-
-
+ 
+ 
 bridge = get_bridge()
+ 
 
-
-# ------------------------------------------------------------
-#  Helpers
-# ------------------------------------------------------------
-@st.cache_data
-def load_products():
-    rows = bridge.query("product(P, N, C)")
-    return [(str(r["P"]), str(r["N"]), str(r["C"])) for r in rows]
-
-
+def q(text):
+    """Write text as a quoted Prolog atom."""
+    s = str(text).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{s}'"
+ 
+ 
+def q_list(items):
+    """Write a Python list as a Prolog list of atoms."""
+    return "[" + ", ".join(q(i) for i in items) + "]"
+ 
+ 
+def slug(text):
+    """'Coca Cola' -> 'coca_cola' (a valid Prolog atom)."""
+    s = re.sub(r"[^a-z0-9]+", "_", str(text).lower()).strip("_")
+    return "p_" + s if s[:1].isdigit() else s
+ 
+ 
+def succeeds(goal):
+    """True if the Prolog goal succeeds."""
+    return len(bridge.query(f"once({goal})")) > 0
+ 
+ 
+def prolog_list(goal, var):
+    """Run a goal that returns a list in variable `var`."""
+    rows = bridge.query(goal)
+    return [str(x) for x in rows[0][var]] if rows else []
+ 
+ 
+def ids_of(predicate):
+    return [str(r["P"]) for r in bridge.query(f"{predicate}(P)")]
+ 
+ 
 def check_product(pid):
-    rows = bridge.query(f"check_product({pid}, S, A, I)")
+    rows = bridge.query(f"check_product({q(pid)}, S, A, I)")
     if not rows:
         return "unknown", [], "no_image.png"
     r = rows[0]
-    alts = [str(a) for a in r["A"]]
-    return str(r["S"]), alts, str(r["I"])
-
-
+    return str(r["S"]), [str(a) for a in r["A"]], str(r["I"])
+ 
+ 
+def alt_count(pid):
+    rows = bridge.query(f"alternative_count({q(pid)}, C)")
+    return int(rows[0]["C"]) if rows else 0
+ 
+ 
 def product_info(pid):
-    name_res = bridge.query(f"display_name({pid}, N)")
-    img_res = bridge.query(f"image_of({pid}, F)")
-    name = str(name_res[0]["N"]) if name_res else pid
-    img = str(img_res[0]["F"]) if img_res else "no_image.png"
-    return name, img
-
-
+    """Return (display name, image file) of a product."""
+    n = bridge.query(f"display_name({q(pid)}, N)")
+    f = bridge.query(f"image_of({q(pid)}, F)")
+    return (
+        str(n[0]["N"]) if n else pid,
+        str(f[0]["F"]) if f else "no_image.png",
+    )
+ 
+ 
 def image_path(filename):
     path = os.path.join(IMAGES_DIR, filename)
     if not os.path.exists(path):
         path = os.path.join(IMAGES_DIR, "no_image.png")
     return path
+ 
+ 
+def flash(kind, msg):
+    """Show a message after the page refreshes (so lists are up to date)."""
+    st.session_state["flash"] = (kind, msg)
+    st.rerun()
+ 
 
-
-# ------------------------------------------------------------
-#  UI Setup & Sidebar (Role Selection)
-# ------------------------------------------------------------
-st.set_page_config(page_title="Boycott Checker System", page_icon="🛒", layout="centered")
-
-st.sidebar.title("🔐 System Mode")
-role = st.sidebar.radio("Select Your Role:", ["User (Search & Alternatives)", "Admin (Manage Database)"])
-
-products = load_products()
+st.set_page_config(page_title="Boycott Checker System", page_icon="🛒")
+ 
+st.markdown(
+    """
+    <style>
+    [data-testid="stSidebar"] { background-color: #556B2F; }
+    [data-testid="stSidebar"] * { color: #F5F0E1 !important; }
+    h1, h2, h3 { color: #3B4A1F; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+ 
+if "flash" in st.session_state:
+    kind, msg = st.session_state.pop("flash")
+    getattr(st, kind)(msg)
+ 
+st.sidebar.title(" System Mode")
+role = st.sidebar.radio("Select Your Role:", ["User", "Admin"])
+ 
+# Data from Prolog
+products = [(str(r["P"]), str(r["N"]), str(r["C"]))
+            for r in bridge.query("product(P, N, C)")]
 names = {pid: name for pid, name, _ in products}
-categories = sorted({cat for _, _, cat in products})
+sorted_ids = prolog_list("sorted_products(L)", "L")     
+categories = prolog_list("all_categories(L)", "L")
+boycotted_ids = ids_of("is_boycotted")
+safe_ids = ids_of("is_safe")
+ 
+ 
+def label(pid):
+    return names.get(pid, pid)
+ 
 
-# ============================================================
-#  USER MODE (بحث + معرفة المقاطعة + البدائل المتاحة)
-# ============================================================
-if role == "User (Search & Alternatives)":
-    st.title("🛒 Boycott Product Checker - User Portal")
-    st.write("Search for any product to check if it is boycotted and view available safe alternatives.")
-
-    category = st.selectbox("Filter by Category", ["all"] + categories)
-    options = [pid for pid, _, cat in products if category == "all" or cat == category]
-
-    selected = st.selectbox(
-        "Select or Search Product",
-        options,
-        index=None,
-        placeholder="Choose a product...",
-        format_func=lambda pid: names[pid],
-    )
-
-    if st.button("Check Product", type="primary", disabled=selected is None):
-        status, alts, img = check_product(selected)
-        name = names[selected]
-
-        if status == "boycotted":
-            st.error(f"⚠️ **{name}** is on the boycott list!")
-            st.image(image_path(img), width=200)
-
-            if alts:
-                st.subheader("🟢 Safe Alternatives Available:")
-                cols = st.columns(len(alts) if len(alts) <= 4 else 4)
-                for i, alt in enumerate(alts):
+def show_result(pid):
+    status, alts, img = check_product(pid)
+    name = label(pid)
+ 
+    if status == "boycotted":
+        st.error(f" **{name}** is on the boycott list!")
+        st.image(image_path(img), width=200)
+        st.metric("Safe alternatives available", alt_count(pid))
+ 
+        if alts:
+            st.subheader(" Safe Alternatives")
+            for start in range(0, len(alts), 4):
+                cols = st.columns(4)
+                for col, alt in zip(cols, alts[start:start + 4]):
                     alt_name, alt_img = product_info(alt)
-                    with cols[i % len(cols)]:
+                    with col:
                         st.image(image_path(alt_img), caption=alt_name, width=130)
-            else:
-                st.info("No alternatives are currently available for this product.")
-
-        elif status == "safe":
-            st.success(f"✅ **{name}** is NOT boycotted (Safe to use).")
-            st.image(image_path(img), width=220)
-
         else:
-            st.warning("This product is not found in the database.")
+            st.info("No alternatives are currently available for this product.")
+ 
+    elif status == "safe":
+        st.success(f" **{name}** is NOT boycotted (safe to use).")
+        st.image(image_path(img), width=220)
+ 
+    else:
+        st.warning("This product is not found in the database.")
+ 
+ 
+if role == "User":
+    st.title(" Boycott Product Checker")
+    st.write("Choose a product from the list to check if it is boycotted.")
+ 
+    with st.form("search_form"):
+        chosen = st.selectbox(
+            "Product name",
+            sorted_ids,
+            index=None,
+            format_func=label,
+            placeholder="Choose a product ...",
+        )
+        submitted = st.form_submit_button("Check Product", type="primary")
+ 
+    if submitted:
+        if chosen is None:
+            st.warning("Please choose a product first.")
+        st.session_state["chosen"] = chosen
+ 
+    if st.session_state.get("chosen"):
+        show_result(st.session_state["chosen"])
 
-# ============================================================
-#  ADMIN MODE (إضافة منتجات، ربط بدائل، رفع صور، وحذف منتجات)
-# ============================================================
 else:
-    st.title("🛠️ Admin Dashboard - Manage Products")
-    st.write("Add new products, set boycott status, link alternatives, upload images, or delete products.")
-
-    admin_action = st.selectbox(
-        "Choose Admin Action", 
-        ["Add New Product", "Link Alternative to Boycotted Product", "Delete Product"]
+    st.title(" Admin Dashboard")
+ 
+    action = st.selectbox(
+        "Choose Admin Action",
+        [
+            "Add New Product",
+            "Link Alternative to Boycotted Product",
+            "Update Boycott Status",
+            "Delete Product",
+        ],
     )
 
-    # 1. إضافة منتج جديد
-    if admin_action == "Add New Product":
-        st.subheader("➕ Add a New Product")
-        new_id = st.text_input("Product ID (e.g. brand_name, no spaces):").strip().lower()
-        new_name = st.text_input("Display Name (e.g. Brand Name):")
-        new_category = st.selectbox("Category", categories if categories else ["food", "drinks", "cleaning", "clothes"])
-        is_boycott_check = st.checkbox("Is this product boycotted?")
-        
-        uploaded_image = st.file_uploader("Upload Product Image (PNG/JPG)", type=["png", "jpg", "jpeg"])
-        
-        if st.button("Save Product to Database", type="primary"):
-            if new_id and new_name:
-                img_filename = "no_image.png"
-                if uploaded_image is not None:
-                    os.makedirs(IMAGES_DIR, exist_ok=True)
-                    img_filename = f"{new_id}.png"
-                    with open(os.path.join(IMAGES_DIR, img_filename), "wb") as f:
-                        f.write(uploaded_image.getbuffer())
-
-                boycotted_bool = "true" if is_boycott_check else "false"
-                q = f"add_product_to_db({new_id}, '{new_name}', {new_category}, {boycotted_bool}, {img_filename})"
-                try:
-                    bridge.query(q)
-                    st.cache_data.clear()
-                    st.cache_resource.clear()
-                    st.success(f"✅ Successfully added **{new_name}** to the database! Refresh to see changes.")
-                except Exception as e:
-                    st.error(f"Error executing prolog rule: {e}")
+    if action == "Add New Product":
+        st.subheader(" Add a New Product")
+ 
+        with st.form("add_form", clear_on_submit=True):
+            name = st.text_input("Product name (English letters/numbers)")
+            cat_choice = st.selectbox(
+                "Category", categories or ["food", "drinks", "cleaning", "clothes"]
+            )
+            new_cat = st.text_input("...or type a new category (optional)")
+            is_b = st.checkbox("This product is boycotted")
+            replaces = st.multiselect(
+                "If NOT boycotted: use it as an alternative to these boycotted products",
+                boycotted_ids,
+                format_func=label,
+            )
+            uploaded = st.file_uploader(
+                "Product image (PNG/JPG)", type=["png", "jpg", "jpeg"]
+            )
+            submit = st.form_submit_button("Save Product", type="primary")
+ 
+        if submit:
+            name = name.strip()
+            pid = slug(name)
+ 
+            if not pid:
+                flash("warning", "Please enter a product name using English letters or numbers.")
+            elif succeeds(f"product_exists({q(pid)}, {q(name)})"):
+                flash("error", f"**{name}** already exists in the database.")
             else:
-                st.warning("Please fill in both Product ID and Display Name.")
+                # save the image (if any)
+                img_file = "no_image.png"
+                if uploaded is not None:
+                    ext = os.path.splitext(uploaded.name)[1].lower()
+                    if ext not in (".png", ".jpg", ".jpeg"):
+                        ext = ".png"
+                    os.makedirs(IMAGES_DIR, exist_ok=True)
+                    img_file = f"{pid}{ext}"
+                    with open(os.path.join(IMAGES_DIR, img_file), "wb") as f:
+                        f.write(uploaded.getbuffer())
+ 
+                category = slug(new_cat) or cat_choice
+                flag = "true" if is_b else "false"
+                goal = (
+                    f"add_product({q(pid)}, {q(name)}, {q(category)}, "
+                    f"{flag}, {q(img_file)})"
+                )
+                if not succeeds(goal):
+                    flash("error", "Could not save the product.")
+                else:
+                    linked = 0
+                    if not is_b and replaces:
+                        # Prolog links it to all chosen boycotted products
+                        if succeeds(f"add_alternative_to_all({q(pid)}, {q_list(replaces)})"):
+                            linked = len(replaces)
+                    msg = f" **{name}** was added and saved."
+                    if linked:
+                        msg += f" Linked as an alternative to {linked} boycotted product(s)."
+                    flash("success", msg)
 
-    # 2. ربط بديل بمنتج مقاطع
-    elif admin_action == "Link Alternative to Boycotted Product":
-        st.subheader("🔗 Link Alternative to a Boycotted Product")
-        boycotted_pids = [pid for pid, _, _ in products if bridge.query(f"is_boycotted({pid})")]
-        
-        if boycotted_pids:
-            target_boycotted = st.selectbox(
-                "Select Boycotted Product", 
-                boycotted_pids, 
-                format_func=lambda pid: names.get(pid, pid)
-            )
-            alt_id = st.selectbox(
-                "Select Safe Product as Alternative", 
-                [pid for pid, _, _ in products], 
-                format_func=lambda pid: names.get(pid, pid),
-                key="alt_select"
-            )
-            
-            if st.button("Save Alternative Link", type="primary"):
-                if target_boycotted and alt_id:
-                    q = f"add_alternative_to_db({target_boycotted}, {alt_id})"
-                    try:
-                        open(PRODUCTS_PL_FILE, 'a').write(f"alternative({target_boycotted}, {alt_id}).\n")
-                        st.cache_data.clear()
-                        st.cache_resource.clear()
-                        st.success(f"✅ Successfully linked alternative!")
-                    except Exception as e:
-                        st.error(f"Error: {e}")
+    elif action == "Link Alternative to Boycotted Product":
+        st.subheader(" Link an Alternative to a Boycotted Product")
+ 
+        if not boycotted_ids or not safe_ids:
+            st.warning("You need at least one boycotted and one safe product.")
         else:
-            st.warning("No boycotted products available.")
+            target = st.selectbox(
+                "Boycotted product", boycotted_ids, format_func=label, key="link_target"
+            )
+            alt = st.selectbox(
+                "Safe product to use as alternative",
+                safe_ids,
+                format_func=label,
+                key="link_alt",
+            )
+ 
+            current = [label(a) for a in
+                       prolog_list(f"safe_alternatives({q(target)}, L)", "L")]
+            st.caption(
+                "Current alternatives: " + (", ".join(current) if current else "none")
+            )
+ 
+            if st.button("Save Alternative Link", type="primary"):
+                if succeeds(f"add_alternative({q(target)}, {q(alt)})"):
+                    flash("success", f" **{label(alt)}** is now an alternative to **{label(target)}**.")
+                else:
+                    flash("warning", "This link already exists.")
 
-    # 3. حذف منتج
-    elif admin_action == "Delete Product":
-        st.subheader("🗑️ Delete a Product from Database")
-        product_to_delete = st.selectbox(
-            "Select Product to Delete", 
-            [pid for pid, _, _ in products], 
-            format_func=lambda pid: names.get(pid, pid)
+    elif action == "Update Boycott Status":
+        st.subheader(" Update Boycott Status")
+ 
+        pid = st.selectbox(
+            "Product", sorted_ids, format_func=label, key="upd_pid"
         )
-        
-        if st.button("Delete Selected Product", type="primary"):
-            if product_to_delete:
-                try:
-                    # إعادة كتابة ملف products.pl بدون هذا المنتج أو الحقائق الخاصة به
-                    with open(PRODUCTS_PL_FILE, "r", encoding="utf-8") as f:
-                        lines = f.readlines()
-                    
-                    new_lines = []
-                    skip = False
-                    for line in lines:
-                        if product_to_delete in line:
-                            continue  # تخطي أي سطر يخص المنتج المحذوف
-                        new_lines.append(line)
-                        
-                    with open(PRODUCTS_PL_FILE, "w", encoding="utf-8") as f:
-                        f.writelines(new_lines)
-                        
-                    st.cache_data.clear()
-                    st.cache_resource.clear()
-                    st.success(f"✅ Product **{names.get(product_to_delete, product_to_delete)}** has been deleted successfully! Please restart/refresh.")
-                except Exception as e:
-                    st.error(f"Error deleting product: {e}")
-# ```[cite: 1]
+        current = "Boycotted" if pid in boycotted_ids else "Not boycotted"
+        st.info(f"Current status: **{current}**")
+ 
+        new = st.radio(
+            "New status",
+            ["Boycotted", "Not boycotted"],
+            index=1 if current == "Boycotted" else 0,
+            key=f"status_{pid}",
+        )
+ 
+        if st.button("Update Status", type="primary"):
+            if new == current:
+                st.warning("The product already has this status.")
+            else:
+                flag = "true" if new == "Boycotted" else "false"
+                if succeeds(f"set_boycott_status({q(pid)}, {flag})"):
+                    flash("success", f"**{label(pid)}** is now: {new}.")
+                else:
+                    flash("error", "Could not update the status.")
 
-# ---
-
-# ### مميزات التحديث الجديد:
-# 1. **صلاحيات الـ User:** واجهة نظيفة ومباشرة تتيح له اختيار أي منتج لمعرفة حالته (مقاطع أم آمن) مع عرض صورته والبدائل المتاحة بشكل جمالي[cite: 1].
-# 2. **صلاحيات الـ Admin:**
-#    * **إضافة منتج:** تحديد الـ ID، الاسم، التصنيف، الحالة (مقاطع أم لا)، مع إمكانية **رفع صورة حقيقية** للمنتج من جهازه وحفظها تلقائياً في مجلد `images/`.
-#    * **ربط البدائل:** اختيار المنتج المقاطع من قائمة المنتجات المقاطعة فقط وربطه ببديل آمن[cite: 1].
-#    * **حذف المنتج:** إمكانية حذف أي منتج نهائياً من قاعدة البيانات بكل سهولة.
-# 3. **التحديث الفوري:** استخدام `st.cache_data.clear()` لتحديث واجهة التطبيق وقواعد البيانات فوراً عند أي تعديل يقوم به الأدمن.
+    elif action == "Delete Product":
+        st.subheader(" Delete a Product")
+ 
+        pid = st.selectbox(
+            "Product to delete", sorted_ids, format_func=label, key="del_pid"
+        )
+        del_img = st.checkbox("Also delete its image file")
+        confirm = st.checkbox("I understand this cannot be undone")
+ 
+        if st.button("Delete Product", type="primary", disabled=not confirm):
+            name, img_file = product_info(pid)
+            if succeeds(f"delete_product({q(pid)})"):
+                if del_img and img_file != "no_image.png":
+                    path = os.path.join(IMAGES_DIR, img_file)
+                    if os.path.exists(path):
+                        os.remove(path)
+                flash("success", f" **{name}** and all its data were deleted.")
+            else:
+                flash("error", "Could not delete the product.")
