@@ -2,6 +2,8 @@
 :- dynamic product/3, boycotted/1, alternative/2, image/2.
 :- discontiguous product/3, boycotted/1, alternative/2, image/2.
 
+%% product(ID, Name, Category)
+
 product(mcdonalds,'McDonald\'s',food).
 boycotted(mcdonalds).
 alternative(mcdonalds,momen).
@@ -40,7 +42,24 @@ image(edita_molto,'edita_molto.png').
 
 product(hohos,'HOHOS',food).
 boycotted(hohos).
+alternative(hohos, edita_molto).
 image(hohos,'hohos.png').
+
+product(tiger, 'Tiger', food).
+image(tiger, 'tiger.png').
+
+product(crunch, 'Crunch', food).
+image(crunch, 'crunch.png').
+
+product(indomie, 'Indomie', food).
+image(indomie, 'indomie.png').
+
+product(chipsy, 'Chipsy', food).
+boycotted(chipsy).
+alternative(chipsy, tiger).
+alternative(chipsy, crunch).
+alternative(chipsy, indomie).
+image(chipsy, 'chipsy.png').
 
 product(kfc,'KFC',food).
 boycotted(kfc).
@@ -60,7 +79,8 @@ image(hardees,'hardees.png').
 
 product(lays,'Lay\'s',food).
 boycotted(lays).
-alternative(lays,chipsy).
+alternative(lays, tiger).
+alternative(lays, crunch).
 image(lays,'lays.png').
 
 product(oreo,'Oreo',food).
@@ -74,8 +94,6 @@ alternative(danone,juhayna).
 alternative(danone,domty).
 image(danone,'danone.png').
 
-product(chipsy,'Chipsy',food).
-image(chipsy,'chipsy.png').
 
 product(bisco_misr,'Bisco Misr',food).
 image(bisco_misr,'bisco_misr.png').
@@ -93,7 +111,7 @@ product(coca_cola,'Coca-Cola',drinks).
 boycotted(coca_cola).
 alternative(coca_cola,spiro_spathis).
 alternative(coca_cola,v7).
-alternative(coca_cola,rani).
+alternative(coca_cola,birell).
 image(coca_cola,'coca_cola.png').
 
 product(pepsi,'Pepsi',drinks).
@@ -157,6 +175,9 @@ product(birell,'Birell',drinks).
 image(birell,'birell.png').
 
 product(rani,'Rani',drinks).
+boycotted(rani).
+alternative(rani, baraka).
+alternative(rani, birell).
 image(rani,'rani.png').
 
 product(caro,'Caro',drinks).
@@ -167,6 +188,39 @@ boycotted(ariel).
 alternative(ariel,persil).
 alternative(ariel,dixan).
 image(ariel,'ariel.png').
+
+product(doritos,'Doritos',food).
+boycotted(doritos).
+alternative(doritos,tiger).
+alternative(doritos,crunch).
+alternative(doritos,indomie).
+image(doritos,'doritos.png').
+
+product(pringles,'Pringles',food).
+boycotted(pringles).
+alternative(pringles,tiger).
+alternative(pringles,crunch).
+image(pringles,'pringles.png').
+
+product(cadbury,'Cadbury',food).
+boycotted(cadbury).
+alternative(cadbury,bisco_misr).
+alternative(cadbury,edita_molto).
+image(cadbury,'cadbury.png').
+
+
+product(schweppes,'Schweppes',drinks).
+boycotted(schweppes).
+alternative(schweppes,spiro_spathis).
+alternative(schweppes,v7).
+image(schweppes,'schweppes.png').
+
+product(dettol,'Dettol',cleaning).
+boycotted(dettol).
+alternative(dettol,pril).
+alternative(dettol,sanita).
+image(dettol,'dettol.png').
+
 
 product(fairy,'Fairy',cleaning).
 boycotted(fairy).
@@ -274,4 +328,5 @@ image(concrete,'concrete.png').
 
 product(mobaco,'Mobaco',clothes).
 image(mobaco,'mobaco.png').
+
 
